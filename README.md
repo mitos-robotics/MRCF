@@ -10,6 +10,11 @@ list (`pick`, `place`, `observe`, …), and policies carry them out. Policies
 never see object names or memories, so the same pick works in any task, and a
 task works on any arm that has its own policies.
 
+You don't need a language model to decide what to do. A deployment can write
+its jobs as behaviour trees instead: the same actions, with the checks,
+retries and fallbacks written in advance. They run at once, with no GPU and
+nothing to wait for ([DEPLOYMENT_SPEC.md](DEPLOYMENT_SPEC.md#behaviour-trees-deciding-with-no-model)).
+
 A policy is planned or learned. Planned policies, such as pick and place, are
 deterministic and work from geometry. A learned policy is a model trained
 elsewhere, on demonstrations (ACT, through LeRobot) or by reinforcement
@@ -71,6 +76,8 @@ You: "move the knight to f6"
         │
         ▼
 [plan]       sub-goal + world model + recent events → JSON action list       (vlm.py)
+             — or, for a job of the deployment's own, its behaviour tree:   (behaviour_tree.py)
+             steps, checks and fallbacks written in advance, no model
         │
         ▼
 [validate]   workspace bounds, object existence, sequence rules,            (safety.py)
@@ -126,6 +133,7 @@ mrcf/                   ── the framework: the one installed package ──
   NOTES.md              what it cannot do yet, and what it has shown (each backend and task has one too)
   HISTORY.md            the dated runs behind its values and fixes (so do policies/, each backend, each task)
   controller.py         the loop: a command → plan → safety → dispatch → recover
+  behaviour_tree.py     a deployment's jobs written in advance as behaviour trees: decided with no model
   vlm.py                every model call: perception, scene discovery, planner
   model_server.py       where the models run: Ollama, any OpenAI-compatible API, or a plugin's
   scene_state.py        the world model the planner sees
@@ -515,6 +523,25 @@ def skill_nudge(env, scene_state, object_name, **_):
 The `description` is the planner's only clue about when to use an action.
 Pre-conditions block an action. Post-conditions warn when the world model and
 the robot disagree afterwards.
+
+### `mrcf/behaviour_tree.py` — deciding with no model
+
+A deployment's jobs can be written as behaviour trees, in its config as plain
+data or in Python. Their words run the tree with no model asked. Each action
+in it goes through the same checks and skills as a planned step.
+
+```python
+from mrcf import behaviour_tree as bt
+
+BEHAVIOUR_TREES = {"put the blocks away": bt.ForEach("b", bt.Objects("block"),
+    bt.ForceSuccess(bt.Retry(bt.Sequence(
+        bt.Action("pick", object_name="{b}"),
+        bt.Action("place_in", container="the box")), attempts=2)))}
+PLANNER = False          # no model plans anything
+```
+
+[DEPLOYMENT_SPEC.md](DEPLOYMENT_SPEC.md#behaviour-trees-deciding-with-no-model)
+lists the nodes and how a tree is checked before it runs.
 
 ### `mrcf/skill_executor.py` and `mrcf/safety.py`
 

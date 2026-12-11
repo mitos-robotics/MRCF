@@ -451,6 +451,45 @@ def test_put_back_after_a_tower_goes_back_where_each_block_stood(tabletop):
         assert np.allclose(state.find(f"where_{name}_was").position[:2], start[name], atol=1e-6)
 
 
+def test_a_behaviour_tree_builds_a_tower_on_the_arm_in_memory_with_no_model_asked(tabletop, monkeypatch, capsys):
+    """
+    User 2026-12-10: "someone may not have a GPU or want to wait for a VLM so
+    they should have the option of setting up a behaviour tree instead". The
+    deployment's own controller runs one, its steps found on the table as its
+    tasks' are, each a real pick or place on the UR5 in memory.
+    """
+    import dataclasses
+
+    from mrcf import behaviour_tree as bt
+    from mrcf import controller, vlm
+
+    def refused(*a, **k):
+        raise AssertionError("a model was asked")
+    monkeypatch.setattr(vlm, "server", refused)                       # every model call goes through it
+    monkeypatch.setattr(tabletop.skills, "look_for", lambda env, st, name: False)   # what the scan has not is not there
+    env = _env_in_box(tabletop)
+    state = _scene(tabletop, BLOCKS)
+    env._sdk.gripper.object_m = 0.040
+    tower = {"sequence": [
+        {"condition": "nothing_carried"},
+        {"retry": [{"action": "pick", "object_name": "the blue block"},
+                   {"action": "place_on", "object_name": "the red block"}], "attempts": 2},
+        {"fallback": [{"action": "pick", "object_name": "the purple block"},       # none on the table
+                      {"action": "pick", "object_name": "the green block"}]},
+        {"action": "place_on", "object_name": "the blue block"}]}
+    deployment = dataclasses.replace(importlib.import_module("mrcf.tabletop.controller").DEPLOYMENT,
+                                     behaviour_trees=bt.trees({"build a tower": tower}), planner=False)
+    assert bt.problems(deployment.behaviour_trees["build a tower"]) == []
+    history: list = []
+    controller.handle_command("build a tower", env, state, history, deployment)
+    assert history == [{"command": "build a tower", "outcome": "succeeded"}]
+    assert state.held_object() is None
+    assert state.find("blue_block").on == "red_block" and state.find("green_block").on == "blue_block"
+    out = capsys.readouterr().out
+    assert '"the purple block": not found on the table.' in out and "trying the next way (2/2)" in out
+    assert "■ DONE" in out
+
+
 def test_place_at_an_object_puts_it_on_top(tabletop):
     env = _env_in_box(tabletop)
     state = _scene(tabletop, BLOCKS[:2])

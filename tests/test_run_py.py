@@ -205,13 +205,42 @@ def test_a_new_deployment_from_the_launcher_is_made_on_the_chosen_arm(monkeypatc
     for name in ("tidy", "tabletop"):
         shutil.copytree(run.DEPLOYMENTS_DIR / name, tmp_path / name, ignore=shutil.ignore_patterns("__pycache__"))
     monkeypatch.setattr(run, "DEPLOYMENTS_DIR", tmp_path)
-    replies = iter(["2", "sort_parts", "N"])                                  # from tidy; its name; not run now
+    replies = iter(["2", "sort_parts", "", "N"])          # from tidy; its name; Enter: the model plans; not run now
     monkeypatch.setattr("builtins.input", lambda prompt="": next(replies))
     with pytest.raises(SystemExit) as stop:
         run._new_deployment("ur5")
     assert stop.value.code == 0
     assert run._deployment_arm(tmp_path / "sort_parts") == "ur5"
     assert (tmp_path / "sort_parts" / "profile.py").is_file()
+    assert "\nPLANNER = True\n" in (tmp_path / "sort_parts" / "config.py").read_text()
+
+
+def test_a_new_deployment_can_be_set_up_to_decide_by_behaviour_trees(monkeypatch, tmp_path, capsys):
+    """User 2026-12-10: no GPU, or no wish to wait for a VLM: a behaviour tree instead of the planner."""
+    import shutil
+
+    for name in ("tidy", "tabletop"):
+        shutil.copytree(run.DEPLOYMENTS_DIR / name, tmp_path / name, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(run, "DEPLOYMENTS_DIR", tmp_path)
+    replies = iter(["1", "shelf_bot", "2", "N"])          # from tabletop; its name; [2] trees; not run now
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(replies))
+    with pytest.raises(SystemExit):
+        run._new_deployment("ur5")
+    out = capsys.readouterr().out
+    assert "[1] model" in out and "[2] trees" in out and "BEHAVIOUR_TREES: the jobs it does" in out
+    text = (tmp_path / "shelf_bot" / "config.py").read_text()
+    assert "\nBEHAVIOUR_TREES: dict = {}\nPLANNER = False\n" in text
+
+
+def test_a_deployment_whose_behaviour_trees_are_not_trees_is_not_offered(monkeypatch):
+    from types import SimpleNamespace
+
+    folder = run.DEPLOYMENTS_DIR / "tidy"
+    bad = SimpleNamespace(BEHAVIOUR_TREES={"tidy": {"sequence": []}})
+    monkeypatch.setattr(run.importlib, "import_module", lambda name: bad)
+    ok, why, cfg = run._validate(folder)
+    assert not ok and cfg is None
+    assert why.startswith("its behaviour trees: BEHAVIOUR_TREES['tidy'].sequence") and "at least one" in why
 
 
 def test_the_rig_is_shown_between_the_arm_and_the_job(monkeypatch, capsys):

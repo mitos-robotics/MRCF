@@ -87,4 +87,48 @@ def test_a_copy_starts_with_tasks_of_its_own_the_sources_kept_for_reference(tmp_
     text = (dst / "config.py").read_text()
     ast.parse(text)
     assert "# TASKS = {\"tidy up\"" in text and "# PLANNER = False" in text
-    assert "\nTASKS: dict = {}\nPLANNER = True\n" in text
+    assert "\nTASKS: dict = {}\nBEHAVIOUR_TREES: dict = {}\nPLANNER = True\n" in text
+
+
+def _top_level(text: str) -> dict:
+    """A config's top-level NAME = value assignments, as written: {NAME: the value's source}."""
+    import ast
+
+    out = {}
+    for node in ast.parse(text).body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            for target in (node.targets if isinstance(node, ast.Assign) else [node.target]):
+                if isinstance(target, ast.Name):
+                    out[target.id] = ast.get_source_segment(text, node.value)
+    return out
+
+
+def test_a_copy_can_decide_by_behaviour_trees_with_no_model(tmp_path):
+    """User 2026-12-10: someone without a GPU, or who will not wait for a VLM, sets up a behaviour tree instead."""
+    root = tmp_path / "deployments"
+    for source in ("tidy", "tabletop", "chess"):
+        shutil.copytree(ROOT / "deployments" / source, root / source, ignore=shutil.ignore_patterns("__pycache__"))
+    for source in ("tidy", "tabletop", "chess"):
+        text = (nd.create(f"{source}_trees", source, root, planner="trees") / "config.py").read_text()
+        own = _top_level(text)
+        assert own["PLANNER"] == "False" and own["BEHAVIOUR_TREES"] == "{}", source
+        assert "TASKS" not in own and '#     "put the cup away": {"sequence": [' in text, source
+    tabletop = (root / "tabletop_trees" / "config.py").read_text()
+    # Before serve() and the comment that goes with it: served settings come after the deployment's own.
+    assert tabletop.index("PLANNER = False") < tabletop.index("# Everything else") < tabletop.index(".serve(globals())")
+    chess = (root / "chess_trees" / "config.py").read_text()
+    assert "# PLANNER = True" in chess and "# BEHAVIOUR_TREES: dict = {}" in chess     # the source's, for reference
+
+
+def test_a_copy_that_lets_the_model_plan_is_as_before_where_the_source_said_nothing(tmp_path):
+    root = tmp_path / "deployments"
+    shutil.copytree(ROOT / "deployments" / "tabletop", root / "tabletop", ignore=shutil.ignore_patterns("__pycache__"))
+    text = (nd.create("blocks2", "tabletop", root) / "config.py").read_text()
+    assert "PLANNER" not in _top_level(text) and "BEHAVIOUR_TREES" not in text     # the table task's defaults serve
+    try:
+        nd.create("blocks3", "tabletop", root, planner="vlm")
+    except SystemExit as exc:
+        assert "--planner is one of model, trees" in str(exc)
+    else:
+        raise AssertionError("took a planner there is none of")
+    assert not (root / "blocks3").exists()

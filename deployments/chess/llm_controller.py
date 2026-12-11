@@ -3,7 +3,8 @@ llm_controller.py — the chess deployment's natural-language controller, on
 its arm, the SO-101 (config.ARM_NAME).
 
 The loop itself is the framework's (controller.py: decompose, perceive, plan,
-safety, dispatch, recover from a fresh look). What this adds is chess: the
+safety, dispatch, recover from a fresh look; or its own behaviour trees,
+config.BEHAVIOUR_TREES, with no model asked). What this adds is chess: the
 board scan as the way to look at the scene, the arm parked out of the overhead
 camera's view to do it, the piece vocabulary in the planner's examples, and
 the object memory that keeps who each piece is across scans and restarts.
@@ -53,6 +54,8 @@ DEPLOYMENT = controller.Deployment(
     task_planner=config.TASK_PLANNER_ENABLED,
     watchers=config.WATCHERS,
     on_start=game.on_start,     # carry on the saved game, or begin one on a board set up for it
+    behaviour_trees=config.BEHAVIOUR_TREES,
+    planner=config.PLANNER,
 )
 
 

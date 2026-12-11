@@ -22,8 +22,15 @@ measured surface: rig/<arm>/<source>_*.json — named after the new deployment
 in the copy; copy a file over by hand where the new one shares it, as one on
 the same arm and table shares its measured surface).
 
+How it decides what to do with a command is chosen too (--planner): "model",
+a vision-language model plans plain English, as before; or "trees", no model,
+its jobs written as behaviour trees in its config (mrcf/behaviour_tree.py).
+Either way the source's own tasks and trees are kept in the copy commented
+out, for reference, and the new one's start empty.
+
 Usage:
-    python tools/new_deployment.py NAME --from SOURCE [--arm ARM]   # ARM: the source's, unless given
+    python tools/new_deployment.py NAME --from SOURCE [--arm ARM] [--planner model|trees]
+                                                                    # ARM: the source's, unless given
     python tools/new_deployment.py --list SOURCE [--arm ARM]        # the source's rules, and why
     --root DIR    where deployments live (default: the repository's deployments/)
 
@@ -153,37 +160,84 @@ its rules are this deployment's own (profile.py).
 """
 
 
-def own_tasks(config_text: str, source: str) -> str:
+# How a new deployment decides what to do with a command (run.py asks; --planner):
+PLANNERS = {
+    "model": "a vision-language model plans plain English (needs a model server: a GPU, or a hosted API)",
+    "trees": "behaviour trees written in its config.py (no model: nothing to wait for)",
+}
+_PLANNING = ("TASKS", "BEHAVIOUR_TREES", "PLANNER")
+_SERVE = re.compile(r"^\w*\.?serve\(globals\(\)\)", re.M)
+
+# What a deployment that decides by behaviour trees starts with: none in force, one to copy.
+_TREES_START = [
+    "# Its jobs, as behaviour trees (mrcf/behaviour_tree.py; DEPLOYMENT_SPEC.md, \"Behaviour",
+    "# trees\"): {the words that run it: its tree}. No model plans anything (PLANNER",
+    "# False): what it does is these. For example:",
+    "#     \"put the cup away\": {\"sequence\": [",
+    "#         {\"retry\": [{\"action\": \"pick\", \"object_name\": \"the cup\"},",
+    "#                    {\"action\": \"place\", \"target_name\": \"the shelf\"}], \"attempts\": 2},",
+    "#         {\"action\": \"home\"}]},",
+    "BEHAVIOUR_TREES: dict = {}",
+    "PLANNER = False",
+]
+
+
+def own_planning(config_text: str, source: str, planner: str = "model") -> str:
     """
-    A copied config's tasks (TASKS, PLANNER: mrcf/tabletop/settings.py) kept
-    for reference only, commented out, and the new deployment's own started
-    empty, the planner on until it has them: the source's tasks name the
-    source's objects, and with none of its own and no planner a deployment
-    could do nothing.
+    A copied config's own way of deciding (TASKS, BEHAVIOUR_TREES, PLANNER:
+    mrcf/tabletop/settings.py, deployments/chess/config.py) kept for reference
+    only, commented out, and the new deployment's own started empty: the
+    source's tasks and trees name the source's objects. planner "model": the
+    planner on until it has some, as with none and no planner a deployment
+    could do nothing; "trees": no planner, its behaviour trees to write.
+    Written after the source's, else before its serve(globals()), else at the end.
     """
+    if planner not in PLANNERS:
+        raise SystemExit(f"--planner is one of {', '.join(PLANNERS)}, not {planner!r}")
     tree = ast.parse(config_text)
-    spans = [(n.lineno, n.end_lineno) for n in tree.body
+    spans = [(n.lineno, n.end_lineno or n.lineno, name) for n in tree.body
              if isinstance(n, (ast.Assign, ast.AnnAssign))
-             and any(isinstance(t, ast.Name) and t.id in ("TASKS", "PLANNER")
-                     for t in (n.targets if isinstance(n, ast.Assign) else [n.target]))]
-    if not spans:
-        return config_text
+             for name in [next((t.id for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
+                                if isinstance(t, ast.Name) and t.id in _PLANNING), None)] if name]
+    if not spans and planner == "model":
+        return config_text                                    # nothing copied, nothing to change: as the source
     lines = config_text.splitlines()
-    for start, end in spans:
-        for i in range(start - 1, end or start):
+    for start, end, _ in spans:
+        for i in range(start - 1, end):
             lines[i] = "# " + lines[i]
-    at = max(end or start for start, end in spans)
-    lines[at:at] = [f"# {source}'s tasks, above, for reference. This deployment's own (mrcf/tabletop/settings.py",
-                    "# TASKS); PLANNER False once they are written, and nothing else is planned:",
-                    "TASKS: dict = {}", "PLANNER = True"]
+    if planner == "trees":
+        block = _TREES_START
+    else:
+        block = (["TASKS: dict = {}"] if any(name == "TASKS" for _, _, name in spans) else []) + \
+            ["BEHAVIOUR_TREES: dict = {}", "PLANNER = True"]
+    if spans:
+        header = [f"# {source}'s, above, for reference. This deployment's own (DEPLOYMENT_SPEC.md, \"A task",
+                  "# planned in advance\" and \"Behaviour trees\")"]
+        if planner == "trees":
+            header[-1] += ":"
+        else:
+            header[-1] += "; PLANNER False once they are written, and no model"
+            header.append("# plans anything else:")
+        block = header + block
+        at = max(end for _, end, _ in spans)
+    else:
+        serve = _SERVE.search(config_text)
+        at = config_text[:serve.start()].count("\n") if serve else len(lines)
+        while serve and at > 0 and lines[at - 1].startswith("#"):
+            at -= 1                                           # above the comment that goes with serve()
+        block = block + [""]
+    lines[at:at] = block
     return "\n".join(lines) + ("\n" if config_text.endswith("\n") else "")
 
 
-def create(name: str, source: str, root: Path, arm: "str | None" = None) -> Path:
+def create(name: str, source: str, root: Path, arm: "str | None" = None, planner: str = "model") -> Path:
     """
     deployments/<name>/ from deployments/<source>/, on `arm` (the source's when
-    None): see the module docstring. Refuses to overwrite.
+    None), deciding by `planner` (PLANNERS): see the module docstring. Refuses
+    to overwrite.
     """
+    if planner not in PLANNERS:
+        raise SystemExit(f"--planner is one of {', '.join(PLANNERS)}, not {planner!r}")
     if not re.fullmatch(r"[a-z_][a-z0-9_]*", name):
         raise SystemExit(f"'{name}': name a deployment as a Python module (lower-case letters, digits, underscores)")
     src, dst = root / source, root / name
@@ -209,7 +263,7 @@ def create(name: str, source: str, root: Path, arm: "str | None" = None) -> Path
             text = re.sub(rf'(["\']){re.escape(source)}_', rf"\g<1>{name}_", text)
             if item.name == "config.py":
                 text = _ARM_NAME.sub(f'ARM_NAME = "{arm}"', text, count=1)      # one arm: the new deployment's
-                text = own_tasks(text, source)
+                text = own_planning(text, source, planner)
             (dst / item.name).write_text(text)
         copied.append(item.name)
     (dst / "NOTES.md").write_text(notes_text(name, source))
@@ -230,6 +284,7 @@ def main(argv=None) -> None:
 
     root = Path(take("--root", str(ROOT / "deployments")))
     arm = take("--arm")
+    planner = take("--planner", "model")
     listed = take("--list")
     if listed is not None:
         found = rules(root / listed)
@@ -249,9 +304,11 @@ def main(argv=None) -> None:
     source = take("--from")
     if not argv or source is None:
         raise SystemExit(__doc__.split("Usage:")[1].split("Writes files")[0])
-    dst = create(argv[0], source, root, arm)
+    dst = create(argv[0], source, root, arm, planner)
     print(f"Made {dst}, from {source}'s code, on the {arm_of(dst)}. Its rules are candidates in "
           f"{profiles.path(dst)}, none in force: take over only those whose reasons hold here.")
+    if planner == "trees":
+        print(f"It decides by behaviour trees, no model: write its jobs in {dst / 'config.py'} (BEHAVIOUR_TREES).")
 
 
 if __name__ == "__main__":

@@ -108,6 +108,15 @@ What it does not do, by design or not yet. Delete a limit once it is lifted
   off (`MRCF_MODEL_EXTRA_BODY`), or it answers nothing. A hosted API that only
   takes the schema as a hint can name an action or an object the scene does
   not have. Those are dropped after the answer, not prevented.
+- **Behaviour trees: built, not yet run on a rig.** A tree
+  (`behaviour_tree.py`) decides with no model. It has run whole commands on
+  the UR5 in memory, with real picks and places (2026-12-10), but never on a
+  real arm. Only the deciding is model-free: the table task's scan still asks
+  a vision model to name each new object once. A tree is ticked once, to its
+  end: it does not watch the scene while a step runs (the interlock and the
+  sentry still do), and it has no parallel node. Its only variables are its
+  for_each ones. A command runs a tree by the tree's own words (case and
+  punctuation aside); "put the cup away" does not run "put the {thing} away".
 
 ## Open
 

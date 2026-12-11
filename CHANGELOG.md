@@ -8,6 +8,22 @@ While the version is 0.x, a minor release may change the API.
 
 ## [Unreleased]
 
+### Added
+
+- Behaviour trees, so a deployment can decide what to do with no model
+  (`mrcf/behaviour_tree.py`). Write each job in its config
+  (`BEHAVIOUR_TREES`) as a tree of actions, conditions, sequences, fallbacks,
+  retries and loops, and set `PLANNER = False` so that no model plans
+  anything. Each action keeps the checks a planned step has. A tree is
+  checked against the registered actions before it runs, and `/trees` shows
+  it. `run.py` and `tools/new_deployment.py --planner trees` ask how a new
+  deployment decides.
+
+### Changed
+
+- A plan's echo in the log is `[Plan] ->`, not `[VLM] ->`: it is printed for
+  plans that no model made too.
+
 ## [0.1.0] — unreleased
 
 The first public release. MRCF lets you control a real robot arm in plain

@@ -33,6 +33,12 @@ Grep a log for the prefixes in the "Log prefix" column.
 | 7 | **Execute** | `[Pick n/m]` `[SO101Env]` `[OK]`/`[FAILED]`/`[REFUSED]` `[PostCondition]` | The action turns the object's name into geometry and runs the arm's policy: the motion, retries and success checks. Then it writes the outcome to the world model and memory. A failed step stops the rest of the plan (`[Plan] Step n failed`). | `mrcf/manipulation.py`, `mrcf/policies/parallel_jaw/`, `mrcf/backends/so101/env.py` |
 | — | **Stop** | `[STOPPED]` `[Stop]` | At any time, a watcher or the safety monitor's limits (checked every control cycle) can trip the interlock. The arm holds where it is, and the whole command is abandoned without recovery or a return home. | `mrcf/interlock.py`, `mrcf/watchers.py` |
 
+A deployment's behaviour tree (`mrcf/behaviour_tree.py`) takes the place of
+stages 2–4: no model is asked. Its `[Tree]` lines show each check and step as
+the tree reaches it, and `/trees` shows the tree as it was built. Each action
+in it then goes through stages 5–7 as a plan of one step, named without a step
+number (`▶ pick red_cap`).
+
 Note two things about the order. **Stage 1 does not run before stage 4.**
 Positions come from the last scan, so if you move a piece by hand, the planner
 works from old positions until you say `observe`. And **stage 2 does not move

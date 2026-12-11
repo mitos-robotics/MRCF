@@ -4,9 +4,10 @@ deployment it is bound to (tabletop.use(config)): that deployment's arm, its
 rules for it, its layout. A deployment's llm_controller.py runs main().
 
 The loop is the framework's (mrcf/controller.py: decompose, perceive, plan,
-safety, dispatch, recover from a fresh look). This adds the table: the surface
-scan with the vision model naming each object, the arm out of the overhead
-camera's view to do it where it hides the table, the marked spots,
+safety, dispatch, recover from a fresh look; or the deployment's own
+behaviour trees, BEHAVIOUR_TREES, with no model asked). This adds the table:
+the surface scan with the vision model naming each object, the arm out of the
+overhead camera's view to do it where it hides the table, the marked spots,
 place_beside, containers, and the planner's examples in that vocabulary.
 
 Before the first run: the arm's first-time setup (COMMANDS.md), the overhead
@@ -59,6 +60,8 @@ DEPLOYMENT = controller.Deployment(
     task_plan=skills.task_plan if getattr(cfg, "TASKS", None) else None,
     task_more=skills.task_more if getattr(cfg, "TASKS", None) else None,
     task_names=tuple(getattr(cfg, "TASKS", None) or ()),
+    behaviour_trees=getattr(cfg, "BEHAVIOUR_TREES", None) or {},
+    lay_out=skills.lay_out,
     planner=bool(getattr(cfg, "PLANNER", True)),
 )
 

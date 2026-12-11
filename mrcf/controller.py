@@ -29,6 +29,12 @@ A deployment's own entry point connects the arm, configures the models and the
 safety layer, registers its actions, and calls run(); see
 deployments/chess/llm_controller.py.
 
+The planner is not the only way to decide. A deployment can write its jobs as
+behaviour trees (mrcf/behaviour_tree.py, Deployment.behaviour_trees): their
+words run the tree, step by step, through the same checks as a plan, with no
+model asked. With Deployment.planner False, no model plans anything: the
+deployment does its trees and its tasks planned in advance, and nothing else.
+
 A stop (MotionStopped — the interlock tripped by a watcher or the safety
 monitor) abandons the command where it is; nothing moves again until the cause
 has cleared and the next command is given. A pause (the motion guard's) is not
@@ -48,10 +54,11 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Callable, Sequence
+from typing import Callable, Mapping, Sequence
 
 import numpy as np
 
+from mrcf import behaviour_tree
 from mrcf import flight_recorder
 from mrcf import safety
 from mrcf import skill_executor
@@ -135,8 +142,44 @@ class Deployment:
     # plug, pushed 4 cm by a failed pick, was named white_plug again by the
     # look but under a new track, and was never tried again.
     refind_near_m: "float | None" = None
+    # Its own behaviour trees (mrcf/behaviour_tree.py): {the words that run it:
+    # its tree}, each a Node or written as plain data (built here: one that is
+    # not a tree raises behaviour_tree.SpecError). Tried first, before
+    # everything above: those words run the tree, with no model asked and
+    # nothing planned; what to do when a step fails is the tree's own
+    # (Fallback, Retry). With one tree and no task_names, "go", "run" and
+    # "start" run it too. A deployment with no model server, or that should
+    # not wait for one, decides by these, with planner False.
+    behaviour_trees: "Mapping[str, behaviour_tree.Node]" = field(default_factory=dict)
+    # A tree's step, its names written the way anyone would say them, laid out
+    # on the scene as it is when the step runs: (steps, env, scene_state) ->
+    # the steps with the scene's own names, or None (something they name is
+    # not there). None: the names go to the skill as written, and
+    # SceneState.find matches them loosely.
+    lay_out: "Callable | None" = None
     max_auto_steps: int = 8               # follow-up planning cycles per sub-goal
     max_history: int = 6                  # past commands the planner sees
+
+    def __post_init__(self) -> None:
+        self.behaviour_trees = behaviour_tree.trees(self.behaviour_trees)
+
+    def own_commands(self) -> tuple:
+        """What its trees and its tasks are called: the commands it does without the planner."""
+        return tuple(self.behaviour_trees) + tuple(t for t in self.task_names if t not in self.behaviour_trees)
+
+    def tree_for(self, words: str) -> "tuple[str, behaviour_tree.Node] | None":
+        """
+        (its name, the tree) for the tree these words run: its name as written,
+        case and punctuation aside; with one tree and no tasks, also any of
+        RUN_WORDS. None: none of its trees.
+        """
+        said = command_words(words)
+        for name, tree in self.behaviour_trees.items():
+            if command_words(name) == said:
+                return name, tree
+        if len(self.behaviour_trees) == 1 and not self.task_names and said in RUN_WORDS:
+            return next(iter(self.behaviour_trees.items()))
+        return None
 
     def look(self, env, scene_state: SceneState) -> bool:
         """The observe pose, then a scan."""
@@ -162,6 +205,16 @@ class Deployment:
             self.home(env)
         else:
             env.go_home()
+
+
+# A deployment with one job of its own also runs it on these words (its one
+# tree: Deployment.tree_for; the table task's one task: tabletop skills.task_plan).
+RUN_WORDS = ("go", "run", "start", "do it", "run it", "start it", "do the task", "run the task")
+
+
+def command_words(text) -> str:
+    """Words as they are compared with a job's name: lower case, no punctuation, single spaces."""
+    return " ".join(re.sub(r"[^a-z0-9 ]+", " ", str(text).lower()).split())
 
 
 # ── Running a plan ─────────────────────────────────────────────────────────────
@@ -414,7 +467,8 @@ def _banner(text: str) -> str:
     return f"{line}\n  {text}\n  {line}"
 
 
-def execute_plan(actions: list, env, scene_state: SceneState, deployment: "Deployment | None" = None) -> bool:
+def execute_plan(actions: list, env, scene_state: SceneState, deployment: "Deployment | None" = None, *,
+                 quiet: bool = False) -> bool:
     """
     Validate and run a plan, in order. True if a step failed.
 
@@ -425,15 +479,21 @@ def execute_plan(actions: list, env, scene_state: SceneState, deployment: "Deplo
 
     A stop (MotionStopped) is not a failed step: it passes straight through,
     to the REPL, which abandons the whole command.
+
+    quiet: a step of something that says its own progress and announces its
+    own first move (a behaviour tree, _run_tree): the plan is not echoed, the
+    arm's next move is left as the caller set it, and a step is named without
+    its number.
     """
     global LAST_FAILED_STEP, LAST_PLAN_BLOCKED, LAST_PLAN_SETTLED
     LAST_PLAN_BLOCKED = LAST_PLAN_SETTLED = False
-    print(f"  [VLM] -> {json.dumps(actions)}")
-
-    _when_it_moves(env, "▶ The arm moves to look at the table again.")
+    if not quiet:
+        print(f"  [Plan] -> {json.dumps(actions)}")
+        _when_it_moves(env, "▶ The arm moves to look at the table again.")
     look_again_if_disturbed(env, scene_state, deployment or Deployment())
     ensure_visible(actions, scene_state, env, deployment or Deployment())
-    _not_moving(env)
+    if not quiet:
+        _not_moving(env)
 
     filtered, violations = safety.validate_plan(actions, scene_state)
     if len(filtered) < len(actions):
@@ -446,13 +506,14 @@ def execute_plan(actions: list, env, scene_state: SceneState, deployment: "Deplo
         LAST_FAILED_STEP, LAST_PLAN_BLOCKED = None, True
         return True
 
-    units = _units(actions) if deployment is not None and deployment.defer_failed else None
+    units = _units(actions) if deployment is not None and deployment.defer_failed and not quiet else None
     if units is not None:
         return _run_units(*units, env, scene_state, deployment or Deployment())
 
     since = time.monotonic()                      # movement from here on is looked at between steps
-    moves = ", ".join(_what(a) for a in actions)
-    _when_it_moves(env, _banner(f"▶ MOVING NOW — {len(actions)} step(s): {moves}"))
+    if not quiet:
+        moves = ", ".join(_what(a) for a in actions)
+        _when_it_moves(env, _banner(f"▶ MOVING NOW — {len(actions)} step(s): {moves}"))
     for i, action_dict in enumerate(actions, 1):
         if i > 1 and (near := _moved_near_the_rest(env, scene_state, actions[i - 1:], since)) is not None:
             # A hand, or something knocked over (a stack the arm built): the rest
@@ -466,7 +527,7 @@ def execute_plan(actions: list, env, scene_state: SceneState, deployment: "Deplo
             return True
         if i > 1 and scene_state.held_object() is None:
             since = time.monotonic()                  # all of it looked at, the jaws empty: from here on
-        print(f"  ▶ Step {i}/{len(actions)}: {_what(action_dict)}")
+        print(f"  ▶ {'' if quiet else f'Step {i}/{len(actions)}: '}{_what(action_dict)}")
         if not env.is_viewer_running():
             print("  Connection closed — stopping sequence.")
             return True
@@ -487,7 +548,8 @@ def execute_plan(actions: list, env, scene_state: SceneState, deployment: "Deplo
                 print(f"  [Plan] Step {i} failed — not running the remaining "
                       f"{len(actions) - i} step(s).")
             return True
-    _not_moving(env)                               # a plan that never moved: no banner left for later
+    if not quiet:
+        _not_moving(env)                           # a plan that never moved: no banner left for later
     return False
 
 
@@ -717,6 +779,18 @@ def direct_command(line: str, env, scene_state: SceneState, deployment: "Deploym
             print(f"  /{known:14} {params}")
         return True
 
+    if name == "trees" and name not in ACTIONS:
+        trees = (deployment.behaviour_trees if deployment is not None else None) or {}
+        if not trees:
+            print("  No behaviour trees in this deployment (its config's BEHAVIOUR_TREES).")
+        for words, tree in trees.items():
+            print(f'  "{words}"')
+            for line in behaviour_tree.outline(tree, 2):
+                print(f"  {line}")
+            for problem in behaviour_tree.problems(tree):
+                print(f"    PROBLEM: {problem}")
+        return True
+
     if name == "objects":
         if not scene_state.objects and not scene_state.targets:
             print("  Nothing in the world model. Run /observe.")
@@ -770,6 +844,91 @@ def direct_command(line: str, env, scene_state: SceneState, deployment: "Deploym
     return True
 
 
+def _say_finished(succeeded: bool) -> None:
+    """The banner at the end of a command that ran steps."""
+    print("  " + _banner("■ DONE — the arm has stopped." if succeeded
+                         else "■ FINISHED, not all of it done — the arm has stopped (above: why)."), flush=True)
+
+
+# ── Running a behaviour tree ───────────────────────────────────────────────────
+
+def _tree_step(step: dict, env, scene_state: SceneState, deployment: Deployment) -> "tuple[bool, str]":
+    """
+    One action of a behaviour tree: laid out on the scene as it is now
+    (Deployment.lay_out), then run as a one-step plan (execute_plan: the look,
+    the safety check, the skill). Whether it worked, and why not.
+    """
+    steps = [step]
+    if deployment.lay_out is not None:
+        try:
+            laid = deployment.lay_out([step], env, scene_state)
+        except Exception as exc:                            # noqa: BLE001 — the step's failure, the tree's to handle
+            return False, f"it could not be laid out on the scene: {type(exc).__name__}: {exc}"
+        if not laid:
+            return False, "what it names is not there"
+        steps = list(laid)
+    skill_executor.clear_report()
+    failed = execute_plan(steps, env, scene_state, deployment, quiet=True)
+    if not failed:
+        return True, ""
+    said = skill_executor.last_report()
+    return False, (said or {}).get("message") or "it failed"
+
+
+def _run_tree(name: str, tree: behaviour_tree.Node, words: str, env, scene_state: SceneState, history: list,
+              deployment: Deployment) -> None:
+    """
+    One of the deployment's behaviour trees, for the words that run it, with
+    no model asked. Each action runs as a one-step plan (_tree_step); what to
+    do when one fails is the tree's. Its outcome goes into the history the
+    planner sees, as a planned command's does.
+    """
+    global LAST_FAILED_STEP
+    LAST_FAILED_STEP = None
+    wrong = behaviour_tree.problems(tree)
+    if wrong:
+        print(f'  [Tree] "{name}" is not run: its tree has {"a problem" if len(wrong) == 1 else "problems"}. '
+              "Nothing moved.")
+        for problem in wrong:
+            print(f"    - {problem}")
+        LAST_FAILED_STEP = {"action": "behaviour_tree", "tree": name}
+        _remember(history, words, "failed: its behaviour tree has a problem", deployment)
+        return
+    from mrcf import manipulation
+
+    print(f'  [Tree] "{name}": its behaviour tree, no model asked.')
+    # Before its first check: a condition is asked of the scene as it is.
+    _when_it_moves(env, "▶ The arm moves to look at the table again.")
+    look_again_if_disturbed(env, scene_state, deployment)
+    _when_it_moves(env, _banner(f'▶ MOVING NOW — "{name}", as its behaviour tree says'))
+    began = time.monotonic()
+    flight_recorder.event("controller", "tree", tree=name, command=words)
+    ctx = behaviour_tree.Context(scene_state, run=lambda step: _tree_step(step, env, scene_state, deployment),
+                                 inside=manipulation.inside)
+    try:
+        status = tree.tick(ctx)
+    finally:
+        _not_moving(env)
+    ok = status is behaviour_tree.SUCCESS
+    seconds = time.monotonic() - began
+    flight_recorder.event("controller", "tree_end", tree=name, ok=ok, steps=ctx.steps, seconds=round(seconds, 2),
+                          why=None if ok else ctx.why)
+    # A step that failed on the way, and that the tree got past (a retry, another way), is not the command's.
+    LAST_FAILED_STEP = None if ok else (ctx.failed_step or {"action": "behaviour_tree", "tree": name})
+    if not ok:
+        print(f'  [Tree] "{name}" did not succeed' + (f": {ctx.why}" if ctx.why else "") + ".")
+    if ctx.steps and deployment.home_after_command:
+        _when_it_moves(env, "▶ The arm goes home.")
+        deployment.go_home(env)
+        _not_moving(env)
+    _remember(history, words, "succeeded" if ok and ctx.steps else "failed" if not ok else "no action taken",
+              deployment)
+    if ctx.steps:
+        _say_finished(ok)
+    else:
+        print(f'  [Tree] "{name}": {"done" if ok else "not done"}, and no step ran.')
+
+
 def handle_command(user_input: str, env, scene_state: SceneState, history: list,
                    deployment: Deployment) -> None:
     """One command, from the user's words to the arm going home afterwards."""
@@ -777,6 +936,11 @@ def handle_command(user_input: str, env, scene_state: SceneState, history: list,
     # Direct dispatch, no VLM. Checked before the planner so a debugging
     # command never costs three model calls.
     if direct_command(user_input, env, scene_state, deployment):
+        return
+    # One of its behaviour trees: run as written, no model asked.
+    tree = deployment.tree_for(user_input)
+    if tree is not None:
+        _run_tree(*tree, user_input, env, scene_state, history, deployment)
         return
 
     # Note: this is a rough, free-text description from wherever the arm
@@ -820,7 +984,7 @@ def handle_command(user_input: str, env, scene_state: SceneState, history: list,
         print(f"  [Plan] Planned for these words before, and it fits what is on the table: "
               f"{len(reused)} step(s), no planning.")
     if not reused and not deployment.planner:
-        tasks = ", ".join(f'"{t}"' for t in deployment.task_names)
+        tasks = ", ".join(f'"{t}"' for t in deployment.own_commands())
         print(f"  [Plan] This deployment plans nothing itself: \"{user_input}\" is none of its tasks"
               + (f" ({tasks})." if tasks else ".") + " Nothing moved.")
         _not_moving(env)
@@ -983,8 +1147,7 @@ def handle_command(user_input: str, env, scene_state: SceneState, history: list,
     if len(history) > deployment.max_history:
         history.pop(0)
     if total_dispatched > 0:
-        print("  " + _banner("■ DONE — the arm has stopped." if outcome == "succeeded"
-                             else "■ FINISHED, not all of it done — the arm has stopped (above: why)."), flush=True)
+        _say_finished(outcome == "succeeded")
 
 
 def _step_key(action: dict) -> tuple:
@@ -1076,14 +1239,27 @@ def repl(env, scene_state: SceneState, deployment: Deployment) -> None:
     print("=" * 60)
     if not deployment.planner:
         print("  This deployment runs its own tasks, planned in advance — say one:")
-        for task in deployment.task_names or ("(none set: its config's TASKS)",):
+        for task in deployment.own_commands() or ("(none set: its config's BEHAVIOUR_TREES or TASKS)",):
             print(f"    {task}")
         print()
-    elif deployment.examples:
-        print("  Talk to the robot in plain English, for example:")
-        for example in deployment.examples:
-            print(f"    {example}")
-        print()
+    else:
+        if deployment.examples:
+            print("  Talk to the robot in plain English, for example:")
+            for example in deployment.examples:
+                print(f"    {example}")
+            print()
+        if deployment.behaviour_trees:
+            print("  Its behaviour trees, run with no model asked:")
+            for words in deployment.behaviour_trees:
+                print(f"    {words}")
+            print()
+    for words, tree in deployment.behaviour_trees.items():
+        wrong = behaviour_tree.problems(tree)
+        if wrong:
+            print(f'  [Tree] "{words}" will not run until its problems are fixed (/trees shows it):')
+            for problem in wrong:
+                print(f"    - {problem}")
+            print()
     print("  Useful queries:")
     print("    what can you do?         — list all available actions")
     print("    what objects are there?  — list detected objects and positions")
@@ -1092,6 +1268,8 @@ def repl(env, scene_state: SceneState, deployment: Deployment) -> None:
     print("  Debugging — runs one action directly, no VLM in the loop:")
     print("    /actions                 — every registered action + parameters")
     print("    /objects                 — world model, with coordinates")
+    if deployment.behaviour_trees:
+        print("    /trees                   — its behaviour trees, as built, and any problem")
     print("    /<action> <args>         — e.g. /pick <object name>")
     print()
     print("  To exit: type  quit / exit / q  or press Ctrl-C")
@@ -1223,4 +1401,4 @@ def run(env, scene_state: SceneState, deployment: Deployment) -> None:
 
 
 __all__ = ["Deployment", "run", "repl", "handle_command", "execute_plan", "direct_command", "ensure_visible",
-           "referenced_names"]
+           "referenced_names", "RUN_WORDS", "command_words"]

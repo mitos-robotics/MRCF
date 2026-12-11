@@ -269,6 +269,16 @@ LABEL_MODEL    = _os.environ.get("ROBOTICS_LABEL_MODEL", "gemma4:31b")
 
 TASK_PLANNER_ENABLED = True
 
+# ── How it decides ────────────────────────────────────────────────────────────
+# Its own behaviour trees (mrcf/behaviour_tree.py): {the words that run it: its
+# tree}, run with no model asked. Their steps name pieces and squares as the
+# scan does ("white_pawn_e2", "e4"), or as anyone would ("the pawn on e2"),
+# matched loosely (SceneState.find). DEPLOYMENT_SPEC.md, "Behaviour trees".
+BEHAVIOUR_TREES: dict = {}
+# False: no model plans anything (controller.Deployment.planner). Its trees
+# and the /commands (/move e2 e4, /new_game, /my_move, ...) are what it does.
+PLANNER = True
+
 # ── Chess engine (engine.py, game.py) ──────────────────────────────────────────
 # Who chooses the arm's moves in a game against a person: any UCI engine.
 # None: MRCF_CHESS_ENGINE, else `stockfish` on the PATH (brew install stockfish).
@@ -350,6 +360,8 @@ __all__ = [
     "PLANNING_MODEL",
     "LABEL_MODEL",
     "TASK_PLANNER_ENABLED",
+    "BEHAVIOUR_TREES",
+    "PLANNER",
     "ENGINE_PATH",
     "ENGINE_ELO",
     "ENGINE_MOVETIME_MS",

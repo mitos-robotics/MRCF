@@ -180,10 +180,20 @@ RECIPE_OPENS_TO_KIND = False
 # — each found on the table when the task runs; "pick" picked the way its
 # kind is. A deployment with one task also runs it on "go", "run", "start".
 TASKS: dict = {}
-# False: the planner is never asked (controller.Deployment.planner): a command
-# that is none of TASKS and no "put ... into ..." the quick plan lays out is
-# answered with the tasks there are; a failed step is said, not planned again;
-# a thing a task names that is not found is left out, and the rest done.
+# This deployment's own behaviour trees (mrcf/behaviour_tree.py,
+# controller.Deployment.behaviour_trees): {the words that run it: its tree},
+# written as plain data ({"sequence": [...]}, {"retry": ..., "attempts": 2},
+# {"for_each": "thing", "in": [...], "do": ...}, ...) or built from the
+# module's nodes. Tried before TASKS and the planner: those words run the tree
+# with no model asked, and what to do when a step fails is the tree's own.
+# Each step's things are found on the table when it runs, as a task's are
+# (skills.lay_out). With one tree and no TASKS, "go", "run" and "start" run it.
+BEHAVIOUR_TREES: dict = {}
+# False: the planner is never asked (controller.Deployment.planner), and no
+# model plans anything: a command that is none of BEHAVIOUR_TREES, none of
+# TASKS and no "put ... into ..." the quick plan lays out is answered with the
+# trees and tasks there are; a failed step is said, not planned again; a thing
+# a task names that is not found is left out, and the rest done.
 PLANNER = True
 # Home at the end of each command that moved the arm (controller.Deployment.
 # home_after_command). False: it stays where the command left it.

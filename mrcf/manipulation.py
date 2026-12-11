@@ -181,6 +181,11 @@ def vision() -> Vision:
     return _vision
 
 
+def inside(scene_state: SceneState, obj) -> "str | None":
+    """The container obj stands in (Scenario.holds); None when it stands in none, or the scenario cannot say."""
+    return _scenario.holds(scene_state, obj) if _scenario.holds else None
+
+
 # ── From the world model to geometry ───────────────────────────────────────────
 
 def target_of(obj: SceneObject) -> Target:
@@ -467,9 +472,9 @@ def _pick(env, scene_state, object_name, _by: str = "pick", **_):
     above = on_top_of(scene_state, obj)
     if above:
         return _refuse("pick", f"{above[0].name} is on top of {obj.name}: move {above[0].name} off first")
-    inside = _scenario.holds(scene_state, obj) if _scenario.holds else None
-    if inside:
-        return _refuse("pick", f"{obj.name} is inside {inside}: picking things out of a container is not "
+    container = inside(scene_state, obj)
+    if container:
+        return _refuse("pick", f"{obj.name} is inside {container}: picking things out of a container is not "
                                "built yet (its walls would be in the way)")
     print(f"  Picking {obj.name}{f' off {obj.on}' if obj.on else ''}...")
     start = np.asarray(obj.position[:2], float).copy()

@@ -624,3 +624,163 @@ def test_with_a_planner_the_task_is_still_its_own_and_other_words_are_planned(mo
     assert planned == []
     controller.handle_command("put a in the tub", _Env(), state, [], deployment)
     assert planned == [1]
+
+
+# ── Behaviour trees (Deployment.behaviour_trees) ──────────────────────────────
+# User, 2026-12-10: "someone may not have a GPU or want to wait for a VLM so
+# they should have the option of setting up a behaviour tree instead".
+
+@register_action("_test_tree_take", description="test", parameters={"object_name": "what"})
+def _take(env, scene_state, object_name=None, **_):
+    return True
+
+
+def _tree_scene(monkeypatch, fails: dict):
+    """Dispatch recorded (a pick of a name in `fails` fails, that many times), every plan let through."""
+    from mrcf import skill_executor
+
+    calls = []
+
+    def dispatch(action, env, state):
+        name = controller._object_of(action)
+        calls.append((action["action"], name))
+        if fails.get(name, 0) > 0:
+            fails[name] -= 1
+            skill_executor.report(action["action"], False, f"closed on nothing at {name}")
+            return False
+        return True
+    monkeypatch.setattr(controller, "dispatch", dispatch)
+    monkeypatch.setattr(controller.safety, "validate_plan", lambda actions, state, **k: (actions, []))
+    return calls
+
+
+def _table(*names) -> SceneState:
+    """A scene with these objects on the table: nothing a step names is looked for."""
+    return SceneState(objects=[SceneObject(n, n, position=np.array([0.2, 0.05 * i, 0.0])) for i, n in enumerate(names)])
+
+
+def _tree_deployment(**kw):
+    from mrcf import behaviour_tree as bt
+
+    trees = bt.trees({"tidy up": {"sequence": [
+        {"for_each": "thing", "in": ["cap", "ball"],
+         "do": {"force_success": {"retry": [{"action": "_test_tree_take", "object_name": "{thing}"},
+                                            {"action": "_test_tree_take", "object_name": "tub"}], "attempts": 2}}},
+        {"action": "_test_step_ok"}]}})
+    return controller.Deployment(behaviour_trees=trees, **kw)
+
+
+def test_a_behaviour_tree_runs_for_its_words_with_no_model_asked(monkeypatch, capsys):
+    calls = _tree_scene(monkeypatch, {"cap": 1})
+    _no_model_calls(monkeypatch)
+    history = []
+    controller.handle_command("Tidy up!", _Env(), _table("cap", "ball", "tub"), history,
+                              _tree_deployment(planner=False))
+    assert calls == [("_test_tree_take", "cap"), ("_test_tree_take", "cap"), ("_test_tree_take", "tub"),
+                     ("_test_tree_take", "ball"), ("_test_tree_take", "tub"), ("_test_step_ok", None)]
+    assert history == [{"command": "Tidy up!", "outcome": "succeeded"}] and controller.LAST_FAILED_STEP is None
+    out = capsys.readouterr().out
+    assert '[Tree] "tidy up": its behaviour tree, no model asked.' in out
+    assert "again: try 2/2" in out and "■ DONE" in out
+    assert "THINKING" not in out and "[Plan] ->" not in out and "Step 1/1" not in out   # a step of the tree's
+
+
+def test_go_runs_the_one_tree_and_other_words_are_planned_or_refused(monkeypatch, capsys):
+    calls = _tree_scene(monkeypatch, {})
+    _no_model_calls(monkeypatch)
+    controller.handle_command("go", _Env(), _table("cap", "ball", "tub"), [], _tree_deployment(planner=False))
+    assert len(calls) == 5                                                 # cap, tub, ball, tub, the last step
+    calls.clear()
+    controller.handle_command("dance a jig", _Env(), SceneState(), [], _tree_deployment(planner=False))
+    assert calls == []
+    assert 'is none of its tasks ("tidy up"). Nothing moved.' in capsys.readouterr().out
+    planned = []
+    monkeypatch.setattr(vlm, "perceive", lambda env: "a table")
+    monkeypatch.setattr(vlm, "plan", lambda *a, **k: planned.append(1) or ([{"action": "_test_step_ok"}], ""))
+    controller.handle_command("dance a jig", _Env(), SceneState(), [], _tree_deployment(task_planner=False))
+    assert planned == [1]                                                  # the planner on: other words are planned
+    deployment = _tree_deployment(task_planner=False, task_names=("put away",))
+    assert deployment.tree_for("go") is None                               # two jobs of its own: "go" is neither
+    assert deployment.own_commands() == ("tidy up", "put away")
+
+
+def test_a_tree_that_fails_is_said_and_not_planned_again(monkeypatch, capsys):
+    calls = _tree_scene(monkeypatch, {"x": 5})
+    _no_model_calls(monkeypatch)
+    from mrcf import behaviour_tree as bt
+
+    deployment = controller.Deployment(planner=True, behaviour_trees={"x away": bt.build(
+        [{"action": "_test_tree_take", "object_name": "x"}, {"action": "_test_tree_take", "object_name": "y"}])})
+    history = []
+    controller.handle_command("x away", _Env(), _table("x", "y"), history, deployment)
+    assert calls == [("_test_tree_take", "x")]                               # stopped at the failure; no re-plan
+    assert history == [{"command": "x away", "outcome": "failed"}]
+    assert controller.LAST_FAILED_STEP == {"action": "_test_tree_take", "object_name": "x"}
+    out = capsys.readouterr().out
+    assert '"x away" did not succeed: closed on nothing at x.' in out and "■ FINISHED, not all of it done" in out
+
+
+def test_a_tree_with_a_problem_moves_nothing_and_says_what(monkeypatch, capsys):
+    calls = _tree_scene(monkeypatch, {})
+    from mrcf import behaviour_tree as bt
+
+    deployment = controller.Deployment(planner=False, behaviour_trees={"oops": bt.build(
+        [{"action": "_test_no_such_step"}, {"action": "_test_tree_take", "object_name": "{thing}"}])})
+    history = []
+    controller.handle_command("oops", _Env(), SceneState(), history, deployment)
+    assert calls == [] and controller.LAST_FAILED_STEP is not None
+    assert history[-1]["outcome"].startswith("failed")
+    out = capsys.readouterr().out
+    assert '"oops" is not run: its tree has problems. Nothing moved.' in out
+    assert "there is no action called '_test_no_such_step'" in out and "no for_each around it sets {thing}" in out
+    controller.direct_command("/trees", _Env(), SceneState(), deployment)
+    out = capsys.readouterr().out
+    assert '"oops"\n      sequence\n        _test_no_such_step\n        _test_tree_take {thing}\n' in out
+    assert out.count("PROBLEM: ") == 2
+
+
+def test_a_trees_steps_are_laid_out_on_the_scene_and_one_not_found_fails_the_way_the_tree_says(monkeypatch):
+    calls = _tree_scene(monkeypatch, {})
+    from mrcf import behaviour_tree as bt
+
+    def lay_out(steps, env, state):
+        step = steps[0]
+        if step.get("object_name") == "the white plug":
+            return None                                                    # not on the table
+        return [{**step, "object_name": str(step.get("object_name", "")).replace("the ", "").replace(" ", "_")}]
+
+    tree = bt.build({"fallback": [{"action": "_test_tree_take", "object_name": "the white plug"},
+                                  {"action": "_test_tree_take", "object_name": "the red cap"}]})
+    deployment = controller.Deployment(planner=False, behaviour_trees={"go on": tree}, lay_out=lay_out)
+    controller.handle_command("go on", _Env(), _table("red_cap"), [], deployment)
+    assert calls == [("_test_tree_take", "red_cap")]
+
+
+def test_a_tree_looks_again_first_when_something_tripped_since_the_last_look(monkeypatch):
+    calls = _tree_scene(monkeypatch, {})
+    looks = []
+    from mrcf import behaviour_tree as bt
+
+    env, state = _Env(), SceneState()
+    state.looked_at_trip, state.looked_at_stops = 0, 0
+    env.interlock.trip_count = 1                                           # tripped since: a stop
+    deployment = controller.Deployment(planner=False, scan=lambda e, s: looks.append("scan") or True,
+                                       behaviour_trees={"check": bt.build({"condition": "nothing_carried"})})
+    controller.handle_command("check", env, state, [], deployment)
+    assert looks == ["scan"] and calls == []
+
+
+def test_the_prompt_lists_the_trees_and_any_problem(monkeypatch, capsys):
+    from mrcf import behaviour_tree as bt
+
+    def eof(prompt=""):
+        raise EOFError
+    monkeypatch.setattr("builtins.input", eof)
+    deployment = controller.Deployment(planner=False, behaviour_trees={
+        "tidy up": bt.build({"action": "_test_step_ok"}), "oops": bt.build({"action": "_test_no_such_step"})})
+    controller.repl(_Env(), SceneState(), deployment)
+    out = capsys.readouterr().out
+    assert "runs its own tasks, planned in advance — say one:\n    tidy up\n    oops\n" in out
+    assert '"oops" will not run until its problems are fixed' in out and "/trees" in out
+    controller.repl(_Env(), SceneState(), controller.Deployment(planner=False))
+    assert "(none set: its config's BEHAVIOUR_TREES or TASKS)" in capsys.readouterr().out

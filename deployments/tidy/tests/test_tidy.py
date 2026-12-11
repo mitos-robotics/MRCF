@@ -545,12 +545,32 @@ def test_a_task_written_as_steps_is_laid_out_on_the_table_as_it_is(bound, monkey
     assert skills.task_plan("go", None, state) is not None                      # one task: "go" runs it
 
 
+def test_a_behaviour_trees_steps_are_found_on_the_table_as_a_tasks_are_and_one_missing_fails(
+        bound, monkeypatch, tmp_path, capsys):
+    """User 2026-12-10: a behaviour tree instead of the planner. Its step finds things as TASKS do (lay_out)."""
+    cfg, skills = bound("tidy")
+    assert cfg.BEHAVIOUR_TREES == {}
+    importlib.import_module("deployments.tidy.llm_controller")
+    deployment = importlib.import_module("mrcf.tabletop.controller").DEPLOYMENT
+    assert deployment.lay_out is skills.lay_out and dict(deployment.behaviour_trees) == {}
+    state = _tidy_table(skills, monkeypatch, tmp_path)
+    assert skills.lay_out([{"action": "pick", "object_name": "the blue scoop"}], None, state) == [
+        {"action": "pick_by_rim", "parameters": {"object_name": "blue_scoop"}}]              # the way its kind is
+    assert skills.lay_out([{"action": "place_in", "container": "the plastic tub"}], None, state) == [
+        {"action": "place_in", "parameters": {"container": "plastic_tub"}}]
+    capsys.readouterr()
+    assert skills.lay_out([{"action": "pick", "object_name": "the white plug"}], None, state) is None
+    assert skills.lay_out([{"action": "place_in", "container": "the bin"}], None, state) is None
+    out = capsys.readouterr().out
+    assert '"the white plug": not found on the table.' in out and "left out" not in out    # the tree decides
+
+
 def test_a_table_deployment_without_tasks_plans_as_before(bound):
     cfg, skills = bound("tabletop")
     assert not getattr(cfg, "TASKS", None) and cfg.PLANNER is True
     importlib.import_module("deployments.tabletop.llm_controller")
     deployment = importlib.import_module("mrcf.tabletop.controller").DEPLOYMENT
-    assert deployment.task_plan is None and deployment.planner is True
+    assert deployment.task_plan is None and deployment.planner is True and not deployment.behaviour_trees
 
 
 def test_its_tasks_words_are_names_as_written_not_kinds(bound, monkeypatch, tmp_path):

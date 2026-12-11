@@ -36,6 +36,7 @@ import numpy as np
 
 from mrcf import flight_recorder, manipulation
 from mrcf.capabilities import GripperFits, OrientationSearch
+from mrcf.controller import RUN_WORDS, command_words
 from mrcf.policies.base import Vision
 from mrcf.policies.parallel_jaw import ParallelJaw
 from mrcf.skill_executor import report
@@ -1455,15 +1456,6 @@ def quick_plan(words: str, env, scene_state, partial: "bool | None" = None) -> "
     return actions
 
 
-# A deployment with one task runs it on these words too (TASKS).
-_RUN_WORDS = ("go", "run", "start", "do it", "run it", "start it", "do the task", "run the task")
-
-
-def _said(text) -> str:
-    """Words as compared with a task's name: lower case, no punctuation, single spaces."""
-    return " ".join(re.sub(r"[^a-z0-9 ]+", " ", str(text).lower()).split())
-
-
 _LAST_TASK: list = [None]
 
 
@@ -1513,9 +1505,9 @@ def task_plan(words: str, env, scene_state) -> "list | None":
     tasks = dict(getattr(cfg, "TASKS", None) or {})
     if not tasks:
         return None
-    said = _said(words)
-    name = next((t for t in tasks if _said(t) == said), None)
-    if name is None and len(tasks) == 1 and said in _RUN_WORDS:
+    said = command_words(words)
+    name = next((t for t in tasks if command_words(t) == said), None)
+    if name is None and len(tasks) == 1 and said in RUN_WORDS:              # one task: "go" runs it
         name = next(iter(tasks))
     if name is None:
         return None
@@ -1530,8 +1522,23 @@ def task_plan(words: str, env, scene_state) -> "list | None":
     return _laid_out(list(task), env, scene_state)
 
 
-def _laid_out(steps: list, env, scene_state) -> "list | None":
-    """A task's written steps on the table as it is: objects and containers found by what they are called."""
+def lay_out(steps: list, env, scene_state) -> "list | None":
+    """
+    controller.Deployment.lay_out, for a behaviour tree's step: its things and
+    containers found on the table as it is now, as a task's are (by name, by
+    kind, else looked for by those words), and "pick" picked the way its kind
+    is. None when any is not found: the step fails, and the tree decides what
+    happens next.
+    """
+    return _laid_out(list(steps), env, scene_state, strict=True)
+
+
+def _laid_out(steps: list, env, scene_state, strict: bool = False) -> "list | None":
+    """
+    A task's written steps on the table as it is: objects and containers found
+    by what they are called. strict (lay_out): None as soon as one is not
+    found, rather than leaving it out and doing the rest.
+    """
     actions: list = []
     taken: set = set()
     skip_put = False
@@ -1547,8 +1554,9 @@ def _laid_out(steps: list, env, scene_state) -> "list | None":
         if "container" in params:
             into = _container_called(scene_state, str(params["container"]))
             if into is None:
-                print(f"  [Plan] \"{params['container']}\": no such container kept — the task stops here.")
-                return actions or None
+                print(f"  [Plan] \"{params['container']}\": no such container kept"
+                      + ("." if strict else " — the task stops here."))
+                return None if strict else (actions or None)
             params["container"] = into
         if "object_name" in params:
             said = str(params["object_name"])
@@ -1557,7 +1565,9 @@ def _laid_out(steps: list, env, scene_state) -> "list | None":
                 name = "_".join(_words(said))
                 obj = scene_state.find(name, among="objects") if look_for(env, scene_state, name) else None
             if obj is None:
-                print(f"  [Plan] \"{said.strip()}\": not found on the table — left out.")
+                print(f"  [Plan] \"{said.strip()}\": not found on the table" + ("." if strict else " — left out."))
+                if strict:
+                    return None
                 skip_put = action.startswith("pick")
                 continue
             taken.add(obj.name)

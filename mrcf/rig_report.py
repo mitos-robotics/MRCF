@@ -99,8 +99,12 @@ def deployment(config) -> dict:
         if path is not None:
             kept[key] = {"path": str(path), "there": Path(path).is_file()}
     first = (config.__doc__ or "").strip().splitlines()
+    # How it decides what to do with a command: the planner (a model), its behaviour trees, its tasks.
+    decides = {"model_plans": bool(getattr(config, "PLANNER", True)),
+               "behaviour_trees": [str(w) for w in (getattr(config, "BEHAVIOUR_TREES", None) or {})],
+               "tasks": [str(w) for w in (getattr(config, "TASKS", None) or {})]}
     return {"name": name, "arm": getattr(config, "ARM_NAME", None), "what": _what(first),
-            "rules": sorted(rules), "kept": kept}
+            "rules": sorted(rules), "kept": kept, "decides": decides}
 
 
 def _what(doc_lines: list) -> str:
@@ -159,4 +163,13 @@ def deployment_line(dep: dict) -> str:
               "; its surface touched" if surface["there"] else "; its surface: the arm's TABLE_Z")
     what = dep["what"] or dep["name"]
     what = what if len(what) <= 70 else what[:67].rsplit(" ", 1)[0] + "..."
-    return f"{what} ({len(dep['rules'])} rule(s) of its own{layout})"
+    return f"{what} ({len(dep['rules'])} rule(s) of its own{layout}{_decides(dep.get('decides') or {})})"
+
+
+def _decides(decides: dict) -> str:
+    """How a deployment decides, for its line: nothing said for the planner alone, as every deployment had it."""
+    trees, tasks = len(decides.get("behaviour_trees") or ()), len(decides.get("tasks") or ())
+    own = " and ".join(f"{n} {what}" for n, what in ((trees, "behaviour tree(s)"), (tasks, "task(s)")) if n)
+    if decides.get("model_plans", True):
+        return f"; {trees} behaviour tree(s)" if trees else ""
+    return f"; no model plans: {own or 'nothing of its own yet'}"

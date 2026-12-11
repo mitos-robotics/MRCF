@@ -5,7 +5,9 @@ As a factory sets up a new automation: the arm, then its sensors, then the
 job. Each step can start something new: "n" at the arm's question copies a
 new arm's backend from mrcf/backends/_template (tools/new_arm.py); "n" at the
 deployment's starts a new deployment on the chosen arm from the nearest one
-(tools/new_deployment.py: its code, the source's rules as candidates only).
+(tools/new_deployment.py: its code, the source's rules as candidates only),
+and asks how it decides what to do: a vision-language model planning plain
+English, or behaviour trees written in its config, with no model.
 
 First it asks which arm to drive. Each one is listed with whether it looks
 plugged in (its backend's present(): a check, nothing connected to), and
@@ -210,6 +212,16 @@ def _validate(folder: Path) -> tuple[bool, str, ModuleType | None]:
     except Exception as exc:
         return False, f"config.py failed to load: {exc}", None
 
+    # 5. Its behaviour trees must be trees. (What their steps name is checked
+    # against its actions once they are registered, at the controller's start.)
+    trees = getattr(cfg, "BEHAVIOUR_TREES", None)
+    if trees:
+        from mrcf import behaviour_tree
+        try:
+            behaviour_tree.trees(trees)
+        except behaviour_tree.SpecError as exc:
+            return False, f"its behaviour trees: {exc}", None
+
     return True, "", cfg
 
 
@@ -359,6 +371,28 @@ def _new_arm() -> str:
     return name
 
 
+def _choose_planner() -> str:
+    """
+    How a new deployment decides what to do with a command (tools/new_deployment.PLANNERS):
+    Enter takes the model, as every deployment did before there was a choice.
+    """
+    from tools import new_deployment
+
+    kinds = list(new_deployment.PLANNERS)
+    print("How does it decide what to do with a command?")
+    for i, kind in enumerate(kinds, 1):
+        print(f"  [{i}] {kind:<6} {new_deployment.PLANNERS[kind]}")
+    raw = _ask(f"Planner [1-{len(kinds)}, or Enter for {kinds[0]}]: ").lower()
+    if not raw:
+        return kinds[0]
+    if raw.isdigit() and 1 <= int(raw) <= len(kinds):
+        return kinds[int(raw) - 1]
+    if raw in kinds:
+        return raw
+    print(f"Invalid selection '{raw}'.")
+    sys.exit(1)
+
+
 def _new_deployment(arm: str) -> tuple[Path, ModuleType]:
     """
     A new deployment on `arm`, started from the nearest one (tools/new_deployment.py):
@@ -378,14 +412,17 @@ def _new_deployment(arm: str) -> tuple[Path, ModuleType]:
         print(f"No deployment '{source}'.")
         sys.exit(1)
     name = _ask("Its name, as a Python module (e.g. sort_parts): ").lower()
+    planner = _choose_planner()
     try:
-        made = new_deployment.create(name, source, DEPLOYMENTS_DIR, arm)
+        made = new_deployment.create(name, source, DEPLOYMENTS_DIR, arm, planner)
     except SystemExit as exc:
         print(exc)
         sys.exit(1)
     print(f"\nMade {made}, on the {arm}, from {source}'s code. Next, before it runs for real:\n"
           f"  - its config.py: what is this deployment's own (objects, places, what to tell the models)\n"
-          f"  - its profile.py: {source}'s rules are there as candidates, none in force — take over only those\n"
+          + ("  - its config.py's BEHAVIOUR_TREES: the jobs it does, as behaviour trees — no model plans\n"
+             "    anything (DEPLOYMENT_SPEC.md, \"Behaviour trees\")\n" if planner == "trees" else "")
+          + f"  - its profile.py: {source}'s rules are there as candidates, none in force — take over only those\n"
           f"    whose reasons hold for this job\n"
           f"  - its layout: the surface it works on is touched at its first start; marked places as you name them")
     if _ask("Run it now? [y/N]: ").lower() not in ("y", "yes"):

@@ -87,6 +87,19 @@ wrong is in NOTES.md, not here.
   each in turn, sets a failed one aside, tries it again after a fresh look
   (found by its track: its name may have changed), and says what was not done.
 
+## behaviour_tree.py
+
+### `module` (also: `controller.Deployment.behaviour_trees`, `lay_out`, `_run_tree`; config `BEHAVIOUR_TREES`)
+
+- **2026-12-10** — The user: "right now the high level planner is always a
+  VLM - but equally someone may not have a GPU or want to wait for a VLM so
+  they should have the option of setting up a behaviour tree instead". A
+  deployment's jobs can now be behaviour trees, run with no model. Each action
+  runs as a one-step plan, so it keeps the look, the safety check and the
+  skill a planned step has. `run.py` and `tools/new_deployment.py` ask how a
+  new deployment decides. `TASKS` and `PLANNER = False` (2026-11-19) stay as
+  they were: a task is still a fixed list of steps.
+
 ## wrist_shift.py
 
 ### `module` (also: `aligners.FootAligner`'s "wrist_foot" event, `tools/calibrate_wrist_on_objects.py`)

@@ -15,7 +15,7 @@ Camera(s) ──► Vision processing ◄──► Memory / State
 | Camera(s), Robot hardware | `mrcf/backends/<arm>/`, a `RobotEnv` |
 | Vision processing | `mrcf/perception/` (any camera: measuring, outlines, the surface scan, tags, hand-eye, light); `mrcf/scene_scan.py` (turns a scan into memory); a deployment's own perception (`chessboard.py`) |
 | Memory / State | `mrcf/object_memory.py` (which object is which), `mrcf/scene_state.py` (`SceneState`, the world model the planner sees) |
-| VLM | `mrcf/vlm.py` (perceive, decompose, plan); `mrcf/action_registry.py` (the actions it plans with, and dispatch); `mrcf/controller.py` (the loop from a command to the arm) |
+| VLM | `mrcf/vlm.py` (perceive, decompose, plan), or a deployment's behaviour trees, with no model (`mrcf/behaviour_tree.py`); `mrcf/action_registry.py` (the actions they use, and dispatch); `mrcf/controller.py` (the loop from a command to the arm) |
 | Policy library | `mrcf/policies/`: how an arm does things, from geometry |
 
 The most important rule: **a policy never sees the world model or the
@@ -55,6 +55,8 @@ Pick your situation:
 
 - [Adding a capability](#adding-a-capability): a new thing the planner can ask
   for
+- [Behaviour trees](#behaviour-trees-deciding-with-no-model): a deployment
+  that decides with no model
 - [Adding a learned policy](#adding-a-learned-policy): a trained model
   (imitation or RL) as part of one
 - [POLICIES.md](POLICIES.md): writing a policy, planned or learned, step by
@@ -346,6 +348,77 @@ tasks it has. A failed step is reported, not planned again. Framework-wide,
 these are `controller.Deployment.task_plan`, `task_names` and `planner`.
 `tools/new_deployment.py` starts a copy with its own `TASKS` empty and the
 planner on, with the source's kept commented out for reference.
+
+### Behaviour trees: deciding with no model
+
+The planner needs a model server (a GPU, or a hosted API), and a command waits
+for it, from half a minute to two minutes. A deployment can decide another
+way: each of its jobs written once as a **behaviour tree**, which says the
+steps, the checks between them and what to do when a step fails. Its words
+run the tree with no model asked (`mrcf/behaviour_tree.py`). In its
+`config.py`:
+
+```python
+BEHAVIOUR_TREES = {
+    "tidy up": {"sequence": [
+        {"for_each": "thing", "in": ["the red cap", "the blue scoop"],
+         "do": {"force_success": {"retry": [
+             {"action": "pick", "object_name": "{thing}"},
+             {"action": "place_in", "container": "the plastic tub"}], "attempts": 2}}},
+        {"action": "home"}]},
+}
+PLANNER = False        # no model plans anything; True: the planner for any other words
+```
+
+Typing `tidy up` runs it. With one tree and no `TASKS`, `go`, `run` and `start`
+do too. Each node comes to success or failure:
+
+| Node | Written as | Comes to |
+|---|---|---|
+| Action | `{"action": "pick", "object_name": "the cup"}` | success when the registered action worked. It runs as a planned step does: the look, the safety check, the skill |
+| Condition | `{"condition": "nothing_carried"}` | success when the registered condition holds (`action_registry.CONDITIONS`, and any you add with `register_condition`). Moves nothing |
+| Sequence | `{"sequence": [...]}`, or a plain list | each in turn; failure at the first that fails |
+| Fallback | `{"fallback": [...]}` | each in turn until one succeeds; failure when none does |
+| Retry | `{"retry": node, "attempts": 2}` | the node again until it succeeds, that many tries in all |
+| Invert | `{"invert": node}` | success for failure, and failure for success |
+| ForceSuccess | `{"force_success": node}` | success, whatever the node came to: a part that may fail without failing the rest |
+| ForEach | `{"for_each": "thing", "in": [...], "do": node}` | the node once for each item, `{thing}` in its steps set to it; failure at the first that fails |
+
+A for_each's items can also be what is on the table when it starts:
+`"in": {"objects": "block"}` is every object whose name has those words
+(`"*"`: every one), leaving out what is in the gripper or inside a container.
+A step names things the way anyone would ("the red cap"). The table task finds
+each one on the table when the step runs, as it does for `TASKS`, and picks
+it the way its kind is picked. A thing that is not found fails that step, and
+the tree decides what happens next. In other deployments the names go to the
+skill as written, and the scene's loose match finds them. The same trees can
+be built in Python from the module's nodes (`bt.Sequence(bt.Action("pick",
+object_name="the cup"), ...)`).
+
+Every tree ends: Retry has its attempts and ForEach its items, and no node
+loops without a bound. A skill returns once the arm has done it, so there is
+no "running" status. A stop (the interlock) abandons the command, as it does
+a plan. A tree that is not a tree (an empty sequence, a misspelt key) stops
+the deployment from being offered by `run.py`, with where and why. Once the
+deployment's actions are registered, each tree is checked against them: an
+action or condition that does not exist, a parameter the action does not
+take, one it needs left out, a `{variable}` no for_each sets. A tree with a
+problem is not run, nothing moves, and the problem is printed at the start of
+the session. `/trees` at the prompt shows each tree as it was built, and its
+problems.
+
+With `PLANNER = True` as well, the trees run for their own words and the
+planner plans anything else. Framework-wide, these are
+`controller.Deployment.behaviour_trees` and `lay_out`. A new deployment is
+asked which way it decides: `run.py`'s `n`, or `tools/new_deployment.py NAME
+--from SOURCE --planner trees`, which starts it with `PLANNER = False` and an
+example tree to copy.
+
+Only the deciding is model-free. The table task's scan still asks a vision
+model to name each new object once, and the object memory keeps the answer.
+Without a model server, an object can be named by the user (`identify`), and
+with `CATALOGUE` on, a kind met before is known again by its look without
+asking.
 
 A deployment is a package. Its modules import each other relatively
 (`from . import config as cfg`, `from .perception import find_blocks`).
@@ -1106,6 +1179,7 @@ These work on any robot. Do not fork them for a deployment.
 | `mrcf/vlm.py` | Every model call: `perceive`, `discover_scene`, `decompose_task`, `plan` (re-exports the two above) |
 | `mrcf/model_server.py` | Where the models run: `Ollama`, `OpenAICompatible`, or a plugin's `ModelServer` (`mrcf.model_servers` entry points). Chosen with `MRCF_MODEL_SERVER` and `MRCF_MODEL_URL` |
 | `mrcf/controller.py` | `run(env, scene_state, Deployment(...))`: the command → plan → safety → dispatch → recover loop that every deployment shares |
+| `mrcf/behaviour_tree.py` | A deployment's jobs as behaviour trees, run with no model: `Sequence`, `Fallback`, `Retry`, `Invert`, `ForceSuccess`, `ForEach`, `Condition`, `Action`; `build()` from plain data, `problems()` before a run |
 | `mrcf/object_memory.py` | `ObjectMemory`: one identity per physical object across scans, the arm's own moves and restarts, labels ranked by trust, and what to tell the planner |
 | `mrcf/perception/plane_geometry.py` | `PlaneView`, `measure`, `outline_objects`, `measure_near`: an object's foot (position, width), height and width profile from its outline, for any camera that knows where it is relative to the work surface |
 | `mrcf/perception/shape_fit.py` | An object's height from its outlines in several calibrated views at once: a solid (straight sides, rounded top, dome, ball, taper) fitted on its footprint, and how settled the fit is |

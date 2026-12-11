@@ -59,6 +59,13 @@ and `put ... into ...` are all it does. Anything else is answered with its
 tasks, and a failed step is reported, not planned again. The prompt lists its
 tasks at the start. See DEPLOYMENT_SPEC.md, "A task planned in advance".
 
+A deployment can also have behaviour trees (`BEHAVIOUR_TREES` in its
+`config.py`): each job written in advance with its checks, retries and
+fallbacks, and run when you type its name, with no model asked. The `[Tree]`
+lines show each step and check as it runs. With `PLANNER = False`, no model
+plans anything. `/trees` shows each tree as it was built, and any problem that
+stops it running. See DEPLOYMENT_SPEC.md, "Behaviour trees".
+
 | Action | Parameters | What it does |
 |---|---|---|
 | `pick` | `object_name` | Pick up an object from its last observed position. |
@@ -88,7 +95,8 @@ tasks at the start. See DEPLOYMENT_SPEC.md, "A task planned in advance".
 | `calculate` | `expression` | Evaluate maths. `sqrt`, `sin`, `log`, `pi`, … |
 
 Commands starting with `/` run one action directly, with no VLM: `/actions`,
-`/objects`, `/pick white_pawn_d4`, `/move_above white_pawn_d4 0.08`.
+`/objects`, `/pick white_pawn_d4`, `/move_above white_pawn_d4 0.08`. `/trees`
+shows the deployment's behaviour trees.
 [SKILL_LIBRARY.md](SKILL_LIBRARY.md) shows how they isolate a failure.
 
 `quit`, `exit` or `q` ends the session.
@@ -260,7 +268,8 @@ its stop:
 | 9 | `python tools/capture_surface_reference.py` | Optional: the empty surface, for scanning without the board. |
 
 Then give the arm a job of its own, started from the nearest deployment:
-`python tools/new_deployment.py NAME --from SOURCE --arm <arm>`. Another arm's
+`python tools/new_deployment.py NAME --from SOURCE --arm <arm>` (add
+`--planner trees` to decide by behaviour trees, with no model). Another arm's
 deployment never runs on this one. Run it slowly for the first session:
 `python run.py --deployment NAME`.
 
@@ -324,7 +333,7 @@ the same question.
 | `python tools/clean_pictures.py` | Lists the pictures already kept (runs/, rig/, reports/, deployments' logs) with a face in them. `--cover` covers the faces in place; `--delete` deletes the pictures. Look at the list first: a few are a piece's head close up. |
 | `python -m mrcf.flight_recorder --timings` | Where the last run's time went: every command, plan, step, action and model call, counted, failed and timed, largest first (or pass a run's folder). `--list` lists the incidents; with no argument, it tells the latest incident's story. |
 | `python tools/new_arm.py NAME` | Starts a new arm: `mrcf/backends/NAME/` from `_template`, an arm in memory until its SDK is in. Prints the order: the arm, its sensors, the job. (`n` at run.py's arm question does the same.) |
-| `python tools/new_deployment.py NAME --from SOURCE [--arm ARM]` | Starts a new deployment (`deployments/NAME/`) from the nearest one's code, on the source's arm or `--arm`'s (the same task on another arm is another deployment). The source's rules go into the new `profile.py` as commented-out candidates, each with why the source has it and what the arm does without it, to take over one by one where the reason holds (DEPLOYMENT_SPEC.md, "Adding a task"). `--list SOURCE` prints a deployment's rules. Writes files only. |
+| `python tools/new_deployment.py NAME --from SOURCE [--arm ARM] [--planner model\|trees]` | Starts a new deployment (`deployments/NAME/`) from the nearest one's code, on the source's arm or `--arm`'s (the same task on another arm is another deployment). The source's rules go into the new `profile.py` as commented-out candidates, each with why the source has it and what the arm does without it, to take over one by one where the reason holds (DEPLOYMENT_SPEC.md, "Adding a task"). `--planner trees` has it decide by behaviour trees in its `config.py`, with no model (default `model`: the planner). `--list SOURCE` prints a deployment's rules. Writes files only. |
 | `python tools/so101/check_bus.py` | Which servos are answering? Tells a loose cable (silence) from a tripped overload latch (error status); lerobot's "Missing motor IDs" looks the same for both. |
 | `python tools/so101/teleop_keyboard.py` | Drive the arm from the keyboard, with the model out of the loop. Answers "is this grasp possible at all?". `k` marks a position, giving a measured coordinate for a piece to compare with what the scan claimed. Takes `--square d4`, `--xy X Y`, `--step 0.002`. |
 
